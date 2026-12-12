@@ -151,7 +151,7 @@ std::array<PianoRoll::KeyType, 12> PianoRoll::prKeyOrder
 const int DEFAULT_PR_PPB = DEFAULT_CELL_WIDTH * DefaultStepsPerBar;
 
 const std::vector<float> PianoRoll::m_zoomLevels =
-		{0.125f, 0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 4.0f, 8.0f};
+		{0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f};
 
 const std::vector<float> PianoRoll::m_zoomYLevels =
 		{0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f};
@@ -181,6 +181,8 @@ PianoRoll::PianoRoll() :
 	m_mouseDownTick( 0 ),
 	m_lastMouseX( 0 ),
 	m_lastMouseY( 0 ),
+	m_dragRemainderX( 0 ),
+	m_dragRemainderY( 0 ),
 	m_notesEditHeight( 100 ),
 	m_userSetNotesEditHeight(100),
 	m_ppb( DEFAULT_PR_PPB ),
@@ -1370,8 +1372,7 @@ void PianoRoll::keyPressEvent(QKeyEvent* ke)
 				else
 				{
 					// scroll
-					m_topBottomScroll->setValue( m_topBottomScroll->value() -
-						cm_scrollAmtVert * direction );
+					m_topBottomScroll->setValue( m_topBottomScroll->value() - cm_scrollAmtVert * direction );
 
 					// if they are moving notes around or resizing,
 					// recalculate the note/resize position
@@ -1738,8 +1739,14 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 		return;
 	}
 
-	// if holding control, go to selection mode unless shift is also pressed
-	if( me->modifiers() & Qt::ControlModifier && m_editMode != EditMode::Select )
+	if ((me->buttons() & Qt::BackButton) && (me->button() == Qt::RightButton))
+	{
+		deleteSelectedNotes();
+		return;
+	}
+
+	// if holding control, or both the left and right mouse buttons, go to selection mode unless shift is also pressed
+	if( ((me->modifiers() & Qt::ControlModifier) || me->buttons() == (Qt::LeftButton | Qt::RightButton)) && m_editMode != EditMode::Select )
 	{
 		m_ctrlMode = m_editMode;
 		m_editMode = EditMode::Select;
@@ -1747,8 +1754,19 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 		update();
 	}
 
+	if (me->buttons() == (Qt::LeftButton | Qt::MiddleButton))
+	{
+		copySelectedNotes();
+		return;
+	}
+
+	if (me->button() == Qt::MiddleButton) {
+		m_dragRemainderX = 0.0;
+		m_dragRemainderY = 0.0;
+	}
+
 	// keep track of the point where the user clicked down
-	if( me->button() == Qt::LeftButton )
+	if (me->button() & (Qt::LeftButton | Qt::MiddleButton))
 	{
 		m_moveStartX = pos.x();
 		m_moveStartY = pos.y();
@@ -1776,6 +1794,12 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 			// set, move or resize note
 
 			x -= m_whiteKeyWidth;
+
+			if (me->buttons() == (Qt::RightButton | Qt::MiddleButton))
+			{
+				pasteNotesAtPos(x);
+				return;
+			}
 
 			// get tick in which the user clicked
 			int pos_ticks = x * TimePos::ticksPerBar() / m_ppb +
@@ -2404,8 +2428,13 @@ void PianoRoll::mouseReleaseEvent( QMouseEvent * me )
 		{
 			// select the notes within the selection rectangle and
 			// then destroy the selection rectangle
-			computeSelectedNotes(
-					me->modifiers() & Qt::ShiftModifier );
+			computeSelectedNotes(me->modifiers() & Qt::ShiftModifier);
+			
+			if (!(me->modifiers() & Qt::ControlModifier)) {
+				m_editMode = m_ctrlMode;
+				if (m_editMode == EditMode::Strum) { setupSelectedChords(); }
+				update();
+			}
 		}
 		else if( m_action == Action::MoveNote )
 		{
@@ -2443,10 +2472,19 @@ void PianoRoll::mouseReleaseEvent( QMouseEvent * me )
 		applyParameterEditPos(Note::ParameterType::Detuning);
 	}
 
+	if (me->button() == Qt::MiddleButton) {
+		m_dragRemainderX = 0.0;
+		m_dragRemainderY = 0.0;
+	}
+
 	if( me->button() & Qt::RightButton )
 	{
 		m_mouseDownRight = false;
 		mustRepaint = true;
+		
+		if (m_editMode == EditMode::Select) {
+			return;
+		}
 	}
 
 	if( hasValidMidiClip() )
@@ -2499,6 +2537,41 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 	}
 
 	const auto pos = position(me);
+
+	if (m_action == Action::None && me->buttons() == Qt::MiddleButton)
+	{
+		const int diffX = pos.x() - m_lastMouseX;
+		const int diffY = pos.y() - m_lastMouseY;
+
+		if (m_ppb > 0)
+		{
+			const double tickDeltaX = -static_cast<double>(diffX) * static_cast<double>(TimePos::ticksPerBar()) / static_cast<double>(m_ppb);
+			m_dragRemainderX += tickDeltaX;
+
+			const int tickSteps = static_cast<int>(std::trunc(m_dragRemainderX));
+			if (tickSteps != 0)
+			{
+				m_leftRightScroll->setValue(m_leftRightScroll->value() + tickSteps);
+				m_dragRemainderX -= static_cast<double>(tickSteps);
+			}
+		}
+
+		if (m_keyLineHeight > 0)
+		{
+			m_dragRemainderY += static_cast<double>(diffY) / static_cast<double>(m_keyLineHeight);
+
+			const int keySteps = static_cast<int>(std::trunc(m_dragRemainderY));
+			if (keySteps != 0)
+			{
+				m_topBottomScroll->setValue(m_topBottomScroll->value() - keySteps);
+				m_dragRemainderY -= static_cast<double>(keySteps);
+			}
+		}
+
+		m_lastMouseX = pos.x();
+		m_lastMouseY = pos.y();
+		return;
+	}
 
 	if( m_action == Action::None && me->buttons() == 0 )
 	{
@@ -2589,8 +2662,8 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 			dragNotes(
 				pos.x(),
 				pos.y(),
-				me->modifiers() & Qt::AltModifier,
-				me->modifiers() & Qt::ShiftModifier,
+				(me->modifiers() & Qt::AltModifier) || (me->buttons() & Qt::BackButton),
+				(me->modifiers() & Qt::ShiftModifier) || (me->buttons() & Qt::ForwardButton),
 				me->modifiers() & Qt::ControlModifier
 			);
 
@@ -3965,6 +4038,11 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 		m_leftRightScroll->setRange( 0, l );
 		m_leftRightScroll->setPageStep( l );
 	}
+	if( m_topBottomScroll->maximum() != l )
+	{
+		m_topBottomScroll->setRange( 0, l );
+		m_topBottomScroll->setPageStep( l );
+	}
 
 	// set line colors
 	auto editAreaCol = QColor(m_lineColor);
@@ -4053,13 +4131,13 @@ void PianoRoll::updateScrollbars()
 	);
 	int pianoAreaHeight = keyAreaBottom() - PR_TOP_MARGIN;
 	int numKeysVisible = pianoAreaHeight / m_keyLineHeight;
-	m_totalKeysToScroll = qMax(0, NumKeys - numKeysVisible);
-	m_topBottomScroll->setRange(0, m_totalKeysToScroll);
+	//m_totalKeysToScroll = qMax(0, NumKeys - numKeysVisible);
+	//m_topBottomScroll->setRange(0, m_totalKeysToScroll);
 	if (m_startKey > m_totalKeysToScroll)
 	{
-		m_startKey = qMax(0, m_totalKeysToScroll);
+		//m_startKey = qMax(0, m_totalKeysToScroll);
 	}
-	m_topBottomScroll->setValue(m_totalKeysToScroll - m_startKey);
+	//m_topBottomScroll->setValue(m_totalKeysToScroll - m_startKey);
 }
 
 // responsible for moving/resizing scrollbars after window-resizing
@@ -4198,17 +4276,33 @@ void PianoRoll::wheelEvent(QWheelEvent * we )
 	}
 	else if( we->modifiers() & Qt::ControlModifier )
 	{
+		// FIXME: Reconsider if determining orientation is necessary in Qt6.
+		if (std::abs(we->angleDelta().x()) > std::abs(we->angleDelta().y())) // scrolling is horizontal
+		{
+			adjustLeftRightScoll(we->angleDelta().x());
+		}
+		else if (we->modifiers() & Qt::ShiftModifier)
+		{
+			adjustLeftRightScoll(we->angleDelta().y());
+		}
+		else
+		{
+			m_topBottomScroll->setValue(m_topBottomScroll->value() - we->angleDelta().y() / 30);
+		}
+	}
+	else
+	{
 		int z = m_zoomingModel.value();
-		if(we->angleDelta().y() > 0)
+		if (we->angleDelta().y() > 0)
 		{
 			z++;
 		}
-		else if(we->angleDelta().y() < 0)
+		else if (we->angleDelta().y() < 0)
 		{
 			z--;
 		}
 		z = qBound( 0, z, m_zoomingModel.size() - 1 );
-
+	
 		int x = (pos.x() - m_whiteKeyWidth) * TimePos::ticksPerBar();
 		// ticks based on the mouse x-position where the scroll wheel was used
 		int ticks = x / m_ppb;
@@ -4218,21 +4312,6 @@ void PianoRoll::wheelEvent(QWheelEvent * we )
 		m_leftRightScroll->setValue(m_leftRightScroll->value() + ticks - newTicks);
 		// update combobox with zooming-factor
 		m_zoomingModel.setValue( z );
-	}
-
-	// FIXME: Reconsider if determining orientation is necessary in Qt6.
-	else if (std::abs(we->angleDelta().x()) > std::abs(we->angleDelta().y())) // scrolling is horizontal
-	{
-		adjustLeftRightScoll(we->angleDelta().x());
-	}
-	else if(we->modifiers() & Qt::ShiftModifier)
-	{
-		adjustLeftRightScoll(we->angleDelta().y());
-	}
-	else
-	{
-		m_topBottomScroll->setValue(m_topBottomScroll->value() -
-							we->angleDelta().y() / 30);
 	}
 }
 
@@ -4535,7 +4614,7 @@ void PianoRoll::horScrolled(int new_pos )
 
 
 
-
+// BRRRRRRRR
 void PianoRoll::verScrolled( int new_pos )
 {
 	// revert value
@@ -4705,7 +4784,7 @@ void PianoRoll::updateYScroll()
 	{
 		m_startKey = m_totalKeysToScroll;
 	}
-	m_topBottomScroll->setValue(m_totalKeysToScroll - m_startKey);
+	//m_topBottomScroll->setValue(m_totalKeysToScroll - m_startKey);
 }
 
 
@@ -4779,6 +4858,13 @@ void PianoRoll::cutSelectedNotes()
 
 void PianoRoll::pasteNotes()
 {
+	pasteNotesAtPos(m_timeLine->timeline()->pos());
+}
+
+
+
+void PianoRoll::pasteNotesAtPos(int pos)
+{
 	// For getString() and MimeType enum class
 	using namespace Clipboard;
 
@@ -4808,7 +4894,7 @@ void PianoRoll::pasteNotes()
 			// create the note
 			Note cur_note;
 			cur_note.restoreState( list.item( i ).toElement() );
-			cur_note.setPos(cur_note.pos() + Note::quantized(m_timeLine->timeline()->pos(), quantization()));
+			cur_note.setPos(cur_note.pos() + Note::quantized(pos, quantization()));
 
 			// select it
 			cur_note.setSelected( true );
@@ -4824,7 +4910,6 @@ void PianoRoll::pasteNotes()
 		getGUI()->songEditor()->update();
 	}
 }
-
 
 
 
@@ -4920,8 +5005,7 @@ void PianoRoll::updatePositionAccompany()
 	const TimePos& t = Engine::getSong()->getPlayPos(Song::PlayMode::Song);
 	Song * s = Engine::getSong();
 
-	if( m_recording && hasValidMidiClip() &&
-					s->playMode() != Song::PlayMode::MidiClip )
+	if( m_recording && hasValidMidiClip() && s->playMode() != Song::PlayMode::MidiClip )
 	{
 		TimePos pos = t;
 		if (s->playMode() != Song::PlayMode::Pattern)

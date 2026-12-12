@@ -219,6 +219,7 @@ protected slots:
 	void copySelectedNotes();
 	void cutSelectedNotes();
 	void pasteNotes();
+	void pasteNotesAtPos( int pos );
 	bool deleteSelectedNotes();
 
 	void updatePosition();
@@ -424,6 +425,9 @@ private:
 	// x,y of when the user starts a drag
 	int m_moveStartX;
 	int m_moveStartY;
+
+	double m_dragRemainderX;
+	double m_dragRemainderY;
 
 	int m_notesEditHeight;
 	int m_userSetNotesEditHeight;
