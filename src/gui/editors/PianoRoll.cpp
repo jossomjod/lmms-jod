@@ -1795,16 +1795,14 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 
 			x -= m_whiteKeyWidth;
 
+			// get tick in which the user clicked
+			int pos_ticks = x * TimePos::ticksPerBar() / m_ppb + m_currentPosition;
+
 			if (me->buttons() == (Qt::RightButton | Qt::MiddleButton))
 			{
-				pasteNotesAtPos(x);
+				pasteNotesAtPos(pos_ticks);
 				return;
 			}
-
-			// get tick in which the user clicked
-			int pos_ticks = x * TimePos::ticksPerBar() / m_ppb +
-							m_currentPosition;
-
 
 			// get note-vector of current MIDI clip
 			const NoteVector & notes = m_midiClip->notes();
@@ -4131,13 +4129,13 @@ void PianoRoll::updateScrollbars()
 	);
 	int pianoAreaHeight = keyAreaBottom() - PR_TOP_MARGIN;
 	int numKeysVisible = pianoAreaHeight / m_keyLineHeight;
-	//m_totalKeysToScroll = qMax(0, NumKeys - numKeysVisible);
-	//m_topBottomScroll->setRange(0, m_totalKeysToScroll);
+	m_totalKeysToScroll = qMax(0, NumKeys - numKeysVisible);
+	m_topBottomScroll->setRange(0, m_totalKeysToScroll);
 	if (m_startKey > m_totalKeysToScroll)
 	{
-		//m_startKey = qMax(0, m_totalKeysToScroll);
+		m_startKey = qMax(0, m_totalKeysToScroll);
 	}
-	//m_topBottomScroll->setValue(m_totalKeysToScroll - m_startKey);
+	m_topBottomScroll->setValue(m_totalKeysToScroll - m_startKey);
 }
 
 // responsible for moving/resizing scrollbars after window-resizing
@@ -4863,7 +4861,7 @@ void PianoRoll::pasteNotes()
 
 
 
-void PianoRoll::pasteNotesAtPos(int pos)
+void PianoRoll::pasteNotesAtPos(tick_t pos)
 {
 	// For getString() and MimeType enum class
 	using namespace Clipboard;
@@ -4889,12 +4887,20 @@ void PianoRoll::pasteNotesAtPos(int pos)
 			m_midiClip->addJournalCheckPoint();
 		}
 
+		TimePos earliestPos;
+		for (int i = 0; ! list.item(i).isNull(); ++i)
+		{
+			Note cur_note;
+			cur_note.restoreState(list.item(i).toElement());
+			earliestPos = (i == 0 || (earliestPos > cur_note.pos())) ? cur_note.pos() : earliestPos;
+		}
+
 		for( int i = 0; ! list.item( i ).isNull(); ++i )
 		{
 			// create the note
 			Note cur_note;
 			cur_note.restoreState( list.item( i ).toElement() );
-			cur_note.setPos(cur_note.pos() + Note::quantized(pos, quantization()));
+			cur_note.setPos(cur_note.pos() + Note::quantized(pos, quantization()) - earliestPos);
 
 			// select it
 			cur_note.setSelected( true );
